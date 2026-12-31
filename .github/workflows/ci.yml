@@ -1,0 +1,76 @@
+name: DevOpsPilot CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: testuser
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: devopspilot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U testuser -d devopspilot_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+        working-directory: backend
+      - run: python -m pytest -q
+        working-directory: backend
+      - run: python -m alembic upgrade head && python -m alembic check && python -m alembic current
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql+psycopg://testuser:ci-test-only@127.0.0.1:5432/devopspilot_test
+      - run: python -m pytest tests/test_postgres_optional.py -q
+        working-directory: backend
+        env:
+          DEVOPSPILOT_TEST_POSTGRES_URL: postgresql+psycopg://testuser:ci-test-only@127.0.0.1:5432/devopspilot_test
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+  images:
+    needs: [backend,frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t devopspilot-backend:ci backend
+      - run: docker build -t devopspilot-frontend:ci frontend
+      - name: Start isolated Compose deployment
+        env:
+          POSTGRES_PASSWORD: ci1234567890abcdefci1234567890
+          JWT_SECRET: ci-only-test-secret-012345678901234567
+        run: docker compose up -d --build --wait
+      - name: Verify proxy and database
+        run: |
+          curl --fail --silent http://127.0.0.1:8081/api/v1/health
+          curl --fail --silent http://127.0.0.1:8081/api/v1/health/database
+          curl --fail --silent http://127.0.0.1:8081/ > /dev/null
+      - name: Stop disposable CI containers
+        if: always()
+        env:
+          POSTGRES_PASSWORD: ci1234567890abcdefci1234567890
+          JWT_SECRET: ci-only-test-secret-012345678901234567
+        run: docker compose down -v

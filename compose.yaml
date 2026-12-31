@@ -1,0 +1,57 @@
+name: devopspilot-standalone
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: devopspilot
+      POSTGRES_USER: devopspilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run START_LOCAL.cmd to initialize .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devopspilot -d devopspilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://devopspilot:${POSTGRES_PASSWORD}@postgres:5432/devopspilot
+      JWT_SECRET: ${JWT_SECRET:?Run START_LOCAL.cmd to initialize .env}
+      LOCAL_DEV: "false"
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:1.5b}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/database', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8081}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+  demo:
+    profiles: ["demo"]
+    image: python:3.12-slim
+    command: ["python","-u","/demo/service.py"]
+    volumes:
+      - ./demo/service.py:/demo/service.py:ro
+    ports:
+      - "127.0.0.1:8091:8091"
+volumes:
+  postgres_data:
